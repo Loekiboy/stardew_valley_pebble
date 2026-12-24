@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stardew Valley Watchface</title>
+<style>
+  body { font: 17px system-ui, -apple-system, sans-serif; margin: 0; padding: 24px 20px;
+         background: #f3c98b; color: #4a1c10; }
+  main { max-width: 480px; margin: 0 auto; }
+  label { display: block; font-weight: 600; margin-bottom: 8px; }
+  select { box-sizing: border-box; width: 100%; min-height: 48px; padding: 10px 12px; font: inherit;
+           color: inherit; background: #fff3da; border: 2px solid #8a3b1e; border-radius: 6px; }
+  select:focus-visible { outline: 3px solid #1d5fa8; outline-offset: 2px; }
+  p { font-size: 15px; line-height: 1.4; margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <label for="country">Holidays from</label>
+  <select id="country" aria-describedby="hint" disabled></select>
+  <p id="hint">On national holidays in this country, the festival badge replaces the season.</p>
+  <p id="status" role="status"></p>
+</main>
+<script>
+  // Praat met src/pkjs/index.js; een keuze wordt meteen opgeslagen en naar het horloge gestuurd.
+  var select = document.getElementById('country');
+  var statusText = document.getElementById('status');
+
+  var waiting = setTimeout(function () {
+    statusText.textContent = 'Waiting for the watchface. Make sure it is active on your watch.';
+  }, 3000);
+
+  function show(settings) {
+    if (!settings || !settings.countries) return;
+    clearTimeout(waiting);
+    statusText.textContent = '';
+    select.textContent = '';
+    settings.countries.forEach(function (country) {
+      select.add(new Option(country[1], country[0], false, country[0] === settings.country));
+    });
+    select.disabled = false;
+  }
+
+  select.addEventListener('change', function () {
+    statusText.textContent = '';
+    Pebble.sendMessage('pkjs', { type: 'setCountry', country: select.value }).then(function (reply) {
+      statusText.textContent = reply && reply.ok ? 'Saved' : 'Could not save. Try again.';
+    });
+  });
+
+  Pebble.addEventListener('ready', function (event) {
+    if (event.target === 'pkjs') Pebble.sendMessage('pkjs', { type: 'getSettings' }).then(show);
+  });
+</script>
+</body>
+</html>

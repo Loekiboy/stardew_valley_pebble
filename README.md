@@ -8,7 +8,8 @@ The watch face includes:
 - The date
 - The number of steps you have taken (the counter below)
 - A dial that shows whether it is day or night
-- The weather (verified working in the emulator, not yet tested on physical hardware)
+- The weather, from the weather plugin chosen in the Pebble app, or from Open-Meteo when no plugin is available (verified working in the emulator, not yet tested on physical hardware). Without any weather data it shows the sun
+- A festival badge on national holidays; choose the country in the settings of the watchface (default: the United States)
 - The current season
 
 I hope you enjoy using it!

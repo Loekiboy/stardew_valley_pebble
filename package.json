@@ -8,12 +8,15 @@
     "pebble": {
         "capabilities": [
             "location",
-            "health"
+            "health",
+            "configurable"
         ],
+        "configPage": "src/config.html",
         "displayName": "Stardew Valley Watchface",
         "enableMultiJS": true,
         "messageKeys": [
-            "WEATHER_KEY"
+            "WEATHER_KEY",
+            "HOLIDAY_COUNTRY"
         ],
         "projectType": "native",
         "resources": {
@@ -130,7 +133,29 @@
         "uuid": "1b3ab5dd-0dd0-423d-9c00-4006a6d5691b",
         "watchapp": {
             "watchface": true
-        }
+        },
+        "usesPermissions": [
+            {
+                "name": "Location",
+                "reason": "To show the weather where you are",
+                "required": true
+            },
+            {
+                "name": "Health",
+                "reason": "To show your step count",
+                "required": true
+            },
+            {
+                "name": "Internet",
+                "parameters": {
+                    "domains": [
+                        "api.open-meteo.com"
+                    ]
+                },
+                "reason": "To get the weather when no weather plugin is available",
+                "required": false
+            }
+        ]
     },
     "version": "1.0.0"
 }

@@ -1,4 +1,5 @@
 #include <pebble.h>
+#include "holidays.h"
 
 static Window *s_main_window;
 static TextLayer *s_time_layer;
@@ -18,15 +19,25 @@ static GBitmap *s_season_bitmap;
 static BitmapLayer *s_season_layer;
 static int s_current_season = -1;
 
-// Weer lagen
+// Weer: 0 = zon, 1 = regen, 2 = sneeuw, 3 = onweer, 4 = wind (zie src/pkjs/weather.js)
+#define WEATHER_UNKNOWN -1
+#define WEATHER_REFRESH_S (30 * 60)
+#define WEATHER_EXPIRES_S (3 * 60 * 60)
+#define WEATHER_RETRY_MIN 5
+#define PERSIST_WEATHER 1
+#define PERSIST_WEATHER_TIME 2
+#define PERSIST_COUNTRY 3
+
 static GBitmap *s_weather_bitmap;
 static BitmapLayer *s_weather_layer;
-static int s_current_weather = -1;
+static int s_current_weather = WEATHER_UNKNOWN;
+static time_t s_weather_time = 0;  // wanneer het weer voor het laatst binnenkwam
 
 // Festival lagen
 static GBitmap *s_festival_bitmap;
 static BitmapLayer *s_festival_layer;
 static bool s_is_festival_day = false;
+static char s_country[3] = DEFAULT_COUNTRY;  // land van de feestdagen
 
 static GFont s_time_font;
 static GFont s_date_font;
@@ -45,35 +56,6 @@ static const GRect DIGIT_RECTS[6] = {
 static TextLayer *s_digit_layers[6];
 static char s_digit_buffers[6][2];
 static char s_steps_buffer[16];
-
-// Functie om de exacte datum van het echte Pasen te berekenen (Meeus/Jones/Butcher algoritme)
-static bool is_easter(int year, int month, int day) {
-  int a = year % 19;
-  int b = year / 100;
-  int c = year % 100;
-  int d = b / 4;
-  int e = b % 4;
-  int f = (b + 8) / 25;
-  int g = (b - f + 1) / 3;
-  int h = (19 * a + b - d - g + 15) % 30;
-  int i = c / 4;
-  int k = c % 4;
-  int L = (32 + 2 * e + 2 * i - h - k) % 7;
-  int m = (a + 11 * h + 22 * L) / 451;
-
-  int easter_month = (h + L - 7 * m + 114) / 31;
-  int easter_day = ((h + L - 7 * m + 114) % 31) + 1;
-
-  return (month == (easter_month - 1) && day == easter_day);
-}
-
-// Functie om te bepalen of het vandaag een festivaldag is
-static bool check_festival_day(int year, int month, int day) {
-  if (is_easter(year, month, day)) return true;
-  if (month == 11 && day == 25) return true; // Kerstmis (25 December)
-  if (month == 0 && day == 1) return true;   // Nieuwjaar (1 Januari)
-  return false;
-}
 
 static void update_digit_layers(const char *text) {
   int len = strlen(text);
@@ -167,7 +149,7 @@ static void update_time() {
   }
 
   // --- FESTIVAL EN SEIZOEN WISSEL LOGICA ---
-  bool today_festival = check_festival_day(year, month, day);
+  bool today_festival = is_holiday(s_country, year, month, day);
   if (today_festival != s_is_festival_day) {
     s_is_festival_day = today_festival;
 
@@ -206,42 +188,93 @@ static void update_time() {
   rot_bitmap_layer_set_angle(s_dial_layer, angle);
 }
 
-// Callback wanneer het weer via de telefoon binnenkomt
+static uint32_t weather_resource(int weather) {
+  switch (weather) {
+    case 1: return RESOURCE_ID_IMAGE_WEATHER_RAIN;
+    case 2: return RESOURCE_ID_IMAGE_WEATHER_SNOW;
+    case 3: return RESOURCE_ID_IMAGE_WEATHER_THUNDER;
+    case 4: return RESOURCE_ID_IMAGE_WEATHER_WIND;
+    default: return RESOURCE_ID_IMAGE_WEATHER_SUN;  // ook als er geen weerdata is
+  }
+}
+
+static void show_weather(int weather) {
+  if (s_weather_bitmap != NULL && weather == s_current_weather) return;
+  s_current_weather = weather;
+
+  GBitmap *old_bitmap = s_weather_bitmap;
+  s_weather_bitmap = gbitmap_create_with_resource(weather_resource(weather));
+  bitmap_layer_set_bitmap(s_weather_layer, s_weather_bitmap);
+  if (old_bitmap != NULL) gbitmap_destroy(old_bitmap);
+}
+
+// Hoe oud het laatst ontvangen weer is; ook "te oud" als de klok is teruggezet
+static bool weather_older_than(int seconds) {
+  time_t age = time(NULL) - s_weather_time;
+  return age < 0 || age >= seconds;
+}
+
+// Laatst bekende weer, zodat het er na het wisselen van watchface meteen weer staat
+static void load_weather() {
+  int weather = WEATHER_UNKNOWN;
+  if (persist_exists(PERSIST_WEATHER) && persist_exists(PERSIST_WEATHER_TIME)) {
+    s_weather_time = persist_read_int(PERSIST_WEATHER_TIME);
+    if (!weather_older_than(WEATHER_EXPIRES_S)) weather = persist_read_int(PERSIST_WEATHER);
+  }
+  show_weather(weather);
+}
+
+static void set_country(const char *country) {
+  if (!is_known_country(country) || strcmp(country, s_country) == 0) return;
+  strncpy(s_country, country, sizeof(s_country) - 1);
+  persist_write_string(PERSIST_COUNTRY, s_country);
+  update_time();
+}
+
+static void load_country() {
+  char country[sizeof(s_country)];
+  if (persist_read_string(PERSIST_COUNTRY, country, sizeof(country)) > 0 &&
+      is_known_country(country)) {
+    strcpy(s_country, country);
+  }
+}
+
+static void receive_weather(int weather) {
+  if (weather < 0 || weather > 4) return;
+
+  s_weather_time = time(NULL);
+  persist_write_int(PERSIST_WEATHER, weather);
+  persist_write_int(PERSIST_WEATHER_TIME, s_weather_time);
+  show_weather(weather);
+}
+
+// Callback wanneer er iets van de telefoon binnenkomt
 static void inbox_received_callback(DictionaryIterator *iterator, void *context) {
   Tuple *weather_tuple = dict_find(iterator, MESSAGE_KEY_WEATHER_KEY);
-  if (weather_tuple) {
-    int received_weather = weather_tuple->value->int32;
+  if (weather_tuple != NULL) receive_weather(weather_tuple->value->int32);
 
-    if (received_weather != s_current_weather) {
-      s_current_weather = received_weather;
-      if (s_weather_bitmap != NULL) gbitmap_destroy(s_weather_bitmap);
-
-      switch (s_current_weather) {
-        case 0: s_weather_bitmap = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_WEATHER_SUN);     break;
-        case 1: s_weather_bitmap = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_WEATHER_RAIN);    break;
-        case 2: s_weather_bitmap = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_WEATHER_SNOW);    break;
-        case 3: s_weather_bitmap = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_WEATHER_THUNDER); break;
-        case 4: s_weather_bitmap = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_WEATHER_WIND);    break;
-      }
-
-      if (s_weather_layer != NULL && s_weather_bitmap != NULL) {
-        bitmap_layer_set_bitmap(s_weather_layer, s_weather_bitmap);
-        layer_mark_dirty(bitmap_layer_get_layer(s_weather_layer));
-      }
-    }
+  Tuple *country_tuple = dict_find(iterator, MESSAGE_KEY_HOLIDAY_COUNTRY);
+  if (country_tuple != NULL && country_tuple->type == TUPLE_CSTRING) {
+    set_country(country_tuple->value->cstring);
   }
+}
+
+static void request_weather() {
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) != APP_MSG_OK) return;
+  dict_write_uint8(iter, MESSAGE_KEY_WEATHER_KEY, 0);
+  app_message_outbox_send();
 }
 
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   update_time();
 
-  if (tick_time->tm_min % 30 == 0) {
-    DictionaryIterator *iter;
-    app_message_outbox_begin(&iter);
-    if (iter != NULL) {
-      dict_write_uint8(iter, MESSAGE_KEY_WEATHER_KEY, 0);
-      app_message_outbox_send();
-    }
+  // Weer van uren geleden niet laten staan: terug naar de zon
+  if (weather_older_than(WEATHER_EXPIRES_S)) show_weather(WEATHER_UNKNOWN);
+
+  // Blijft een antwoord uit, dan elke paar minuten opnieuw proberen
+  if (tick_time->tm_min % WEATHER_RETRY_MIN == 0 && weather_older_than(WEATHER_REFRESH_S)) {
+    request_weather();
   }
 }
 
@@ -273,9 +306,8 @@ static void main_window_load(Window *window) {
   bitmap_layer_set_compositing_mode(s_weather_layer, GCompOpSet);
   layer_add_child(window_layer, bitmap_layer_get_layer(s_weather_layer));
 
-  // Standaard error-afbeelding zolang er geen weerdata is ontvangen
-  s_weather_bitmap = gbitmap_create_with_resource(RESOURCE_ID_IMAGE_WEATHER_SUN);
-  bitmap_layer_set_bitmap(s_weather_layer, s_weather_bitmap);
+  // Zon zolang er geen (recente) weerdata is
+  load_weather();
 
   // 4. Festival laag
   s_festival_layer = bitmap_layer_create(GRect(season_x, season_y, item_w, item_h));
@@ -375,6 +407,7 @@ static void main_window_unload(Window *window) {
 }
 
 static void init() {
+  load_country();
   s_main_window = window_create();
   window_set_background_color(s_main_window, GColorBlack);
   window_set_window_handlers(s_main_window, (WindowHandlers) {
